@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "areas": {
+    "core": {
+      "paths": [
+        "context/business.md",
+        "context/profile.md",
+        "context/projects.md",
+        "context/roadmap.md",
+        "journal/",
+        "CLAUDE.md",
+        "ONBOARDING.md"
+      ]
+    },
+    "finance": {
+      "paths": [
+        "context/finances.md",
+        "clients/*/propuestas/",
+        "outputs/finance/"
+      ]
+    },
+    "clients": {
+      "paths": [
+        "clients/"
+      ]
+    },
+    "marketing": {
+      "paths": [
+        "journal/logbooks/ads.md",
+        "journal/logbooks/email.md",
+        "journal/logbooks/social.md",
+        "journal/logbooks/instagram.md",
+        "outputs/marketing/"
+      ]
+    },
+    "content": {
+      "paths": [
+        "outputs/content/",
+        "brand/"
+      ]
+    },
+    "ops": {
+      "paths": [
+        "protocols/",
+        "automations/"
+      ]
+    },
+    "team": {
+      "paths": [
+        "team/"
+      ]
+    }
+  },
+  "external": {}
+}
