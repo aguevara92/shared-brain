@@ -9,7 +9,7 @@ Claude Code already keeps a project's memory in plain markdown and JSON files. `
 The setup starts with one question: GitHub, Google Drive or Dropbox?
 
 - **GitHub (recommended).** A private repo plus [git-autosync](https://github.com/aguevara92/git-autosync), which commits and pushes everyone's changes on its own every ~10 minutes. You get a full history, clean merges when two people edit the same file, and `harden` keeps a sensitive area off GitHub entirely (run it before the first push: git keeps every version it ever pushed). About 15 minutes of setup; Claude walks it step by step.
-- **Google Drive or Dropbox.** No setup beyond sharing the folder. The cost: two people saving the same file at once leaves a "conflicted copy", and nothing records old versions.
+- **Google Drive or Dropbox.** No setup beyond sharing the folder. The cost: two people saving the same file at once leaves a "conflicted copy", and nothing records old versions. A team file that arrives a moment before its seal is treated as a sync in progress, not tampering: Claude waits and unlocks on its own.
 
 Never both at once: a git repo inside a Drive or Dropbox folder gets corrupted by the sync client. `doctor` checks for that and for a missing git-autosync.
 
@@ -46,7 +46,7 @@ Requires Python 3 and the `ssh-keygen`, `ioreg`, `scutil` commands - all present
 | `areas` | anyone | The business areas and the paths in each. |
 | `harden <area> [--yes]` | admin | Moves an area out of the shared folder entirely; on GitHub also into `.gitignore`. |
 | `soften <area> [--yes]` | admin | Undoes `harden`. |
-| `doctor` | anyone | Signature check, sync-conflict scan, transport check, unresolved invites. |
+| `doctor` | anyone | Signature check, sync-conflict scan (Dropbox "conflicted copy", Drive/iCloud numbered twins), transport check, unresolved invites. |
 | `sign` | admin, admin's machine only | Re-seals the team files after a lockdown. |
 | `verify` | anyone | Just the signature check. |
 
