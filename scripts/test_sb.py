@@ -396,5 +396,80 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(text.count("/context/finances.md"), 1)
 
 
+class TestSyncConflicts(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fresh_project(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def names(self):
+        return sorted(p.name for p in sb.find_sync_conflicts())
+
+    def test_dropbox_and_drive_names(self):
+        d = self.tmp / "journal"
+        (d / "plan.md").write_text("a")
+        (d / "plan (1).md").write_text("b")              # Drive twin
+        (d / "plan 2.md").write_text("c")                # iCloud twin
+        (d / "notes (conflicted copy).md").write_text("d")  # Dropbox
+        (d / "x [Conflict].md").write_text("e")
+        self.assertEqual(self.names(), ["notes (conflicted copy).md", "plan (1).md",
+                                        "plan 2.md", "x [Conflict].md"])
+
+    def test_numbered_file_without_original_is_not_flagged(self):
+        (self.tmp / "journal" / "reel 2.md").write_text("legit")
+        (self.tmp / "journal" / "conflict-resolution.md").write_text("legit")
+        self.assertEqual(self.names(), [])
+
+    def test_git_dir_is_skipped(self):
+        g = self.tmp / ".git"; g.mkdir()
+        (g / "HEAD").write_text("x"); (g / "HEAD (1)").write_text("y")
+        self.assertEqual(self.names(), [])
+
+
+class TestSyncGrace(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fresh_project(self.tmp)
+        os.environ["SHARED_BRAIN_SYNC_RETRIES"] = "0"
+        importlib.reload(sb)
+        self.fails = {"members.json": False, "roles.json": True, "areas.json": True}
+        sb.verify_all = lambda: dict(self.fails)
+
+    def tearDown(self):
+        os.environ.pop("SHARED_BRAIN_SYNC_RETRIES", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def touch(self, age_s):
+        f = sb.MEMBERS
+        f.write_text("{}")
+        t = __import__("time").time() - age_s
+        os.utime(f, (t, t))
+
+    def test_fresh_mismatch_is_syncing(self):
+        self.touch(0)  # ctime is now
+        self.assertEqual(sb.verify_settled()[1], "syncing")
+
+    def test_old_mismatch_is_tampered(self):
+        self.touch(0)
+        sb.SYNC_GRACE_S = 0
+        self.assertEqual(sb.verify_settled()[1], "tampered")
+
+    def test_all_ok(self):
+        self.fails["members.json"] = True
+        self.assertEqual(sb.verify_settled()[1], "ok")
+
+    def test_retry_catches_a_late_signature(self):
+        calls = {"n": 0}
+        def flaky():
+            calls["n"] += 1
+            return {"members.json": calls["n"] > 1, "roles.json": True, "areas.json": True}
+        sb.verify_all = flaky
+        sb.SYNC_RETRIES, sb.SYNC_RETRY_SLEEP_S = 3, 0
+        self.touch(0)
+        self.assertEqual(sb.verify_settled()[1], "ok")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

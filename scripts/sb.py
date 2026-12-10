@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
@@ -246,6 +247,55 @@ def verify_all() -> dict:
         "roles.json": verify_file(ROLES),
         "areas.json": verify_file(AREAS),
     }
+
+
+# Drive and Dropbox sync a file and its .sig separately. For a few seconds (or
+# minutes, on a slow link) a guest can hold the admin's new members.json next
+# to the old signature. That is a sync in progress, not tampering. Within this
+# window a failed check blocks file tools exactly like a lockdown, but says
+# "syncing", re-checks on every tool call, and logs no tamper.
+SYNC_GRACE_S = int(os.environ.get("SHARED_BRAIN_SYNC_GRACE_S", "300"))
+SYNC_RETRIES = int(os.environ.get("SHARED_BRAIN_SYNC_RETRIES", "4"))
+SYNC_RETRY_SLEEP_S = float(os.environ.get("SHARED_BRAIN_SYNC_RETRY_SLEEP_S", "2"))
+
+def _team_path(name: str) -> Path:
+    return {"members.json": MEMBERS, "roles.json": ROLES, "areas.json": AREAS}[name]
+
+
+def last_touched(name: str) -> float:
+    """Latest change time of a team file or its signature. ctime too, because a
+    sync client may keep the sender's mtime on a file it just wrote."""
+    t = 0.0
+    path = _team_path(name)
+    for f in (path, path.with_suffix(path.suffix + ".sig")):
+        try:
+            st = f.stat()
+            t = max(t, st.st_mtime, st.st_ctime)
+        except OSError:
+            pass
+    return t
+
+
+def recently_synced(failed) -> bool:
+    now = time.time()
+    return all(now - last_touched(n) < SYNC_GRACE_S for n in failed)
+
+
+def verify_settled() -> tuple:
+    """(checks, state). state: 'ok', 'syncing' (failed, but the files just
+    changed: give the sync time) or 'tampered'. Retries a few times first,
+    so a pair that lands seconds apart never shows up at all."""
+    checks = verify_all()
+    for _ in range(SYNC_RETRIES):
+        failed = [k for k, v in checks.items() if not v]
+        if not failed or not recently_synced(failed):
+            break
+        time.sleep(SYNC_RETRY_SLEEP_S)
+        checks = verify_all()
+    failed = [k for k, v in checks.items() if not v]
+    if not failed:
+        return checks, "ok"
+    return checks, ("syncing" if recently_synced(failed) else "tampered")
 
 
 def save_json_signed(path: Path, data) -> bool:
@@ -579,7 +629,12 @@ def cmd_status(args):
     print(f"Project: {ROOT}")
     print("Signatures: " + ", ".join(f"{k} {'OK' if v else 'FAILED'}" for k, v in checks.items()))
     if not all(checks.values()):
-        print("LOCKDOWN: one or more team files failed verification.")
+        failed = [k for k, v in checks.items() if not v]
+        if recently_synced(failed):
+            print("SYNCING: a team file and its seal do not match yet; they changed in the "
+                  "last few minutes, so Drive/Dropbox is probably still bringing them in.")
+        else:
+            print("LOCKDOWN: one or more team files failed verification.")
 
     if status == "known":
         role = member.get("role")
@@ -922,20 +977,48 @@ def cmd_soften(args):
     return 0
 
 
+# Names sync clients give the losing copy when two people save the same file.
+# Dropbox: "x (conflicted copy).md", "x (copia en conflicto).md".
+# Google Drive and iCloud: a numbered twin, "x (1).md", "x 2.md", or "[Conflict]".
+CONFLICT_WORDS = ("conflicted copy", "conflicto", "[conflict]")
+NUMBERED_TWIN = re.compile(r"^(?P<base>.+?)(?: \((?P<n1>\d+)\)| (?P<n2>\d+))(?P<ext>\.[^.\s]+)?$")
+SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__"}
+
+
+def find_sync_conflicts() -> list:
+    """Files that look like a sync client's duplicate. A numbered twin only
+    counts when the original sits next to it, so "reel 2.md" alone is not
+    flagged."""
+    hits = []
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        present = set(filenames)
+        for name in filenames:
+            low = name.lower()
+            if any(w in low for w in CONFLICT_WORDS):
+                hits.append(Path(dirpath) / name)
+                continue
+            m = NUMBERED_TWIN.match(name)
+            if m and (m.group("base") + (m.group("ext") or "")) in present:
+                hits.append(Path(dirpath) / name)
+    return sorted(hits)
+
+
 def cmd_doctor(args):
     print("Signature check:")
     for name, ok in verify_all().items():
         print(f"  {name}: {'OK' if ok else 'FAILED'}")
 
-    conflicts = []
-    for pattern in ("*conflicted copy*", "*conflicto*"):
-        conflicts.extend(ROOT.rglob(pattern))
+    conflicts = find_sync_conflicts()
     if conflicts:
         print("\nSync conflicts found:")
         for c in conflicts:
             print(f"  {c.relative_to(ROOT)}")
     else:
         print("\nNo sync conflicts found.")
+    if conflicts:
+        print("  Each one is a second version of the file next to it: open both, keep "
+              "what matters, delete the copy.")
 
     members = load_members()
     unbound = [m["id"] for m in members["members"] if not m.get("fingerprints")]
@@ -1004,27 +1087,42 @@ def _read_stdin_json():
         return {}
 
 
-def hook_session_start(_args):
-    if not team_mode_on():
-        return 0
-
-    checks = verify_all()
-    session_id = _read_stdin_json().get("session_id", "unknown")
-
-    if not all(checks.values()):
-        LOCKDOWN_STATE.parent.mkdir(parents=True, exist_ok=True)
-        LOCKDOWN_STATE.write_text(session_id)
-        failed = [k for k, v in checks.items() if not v]
-        failed_rel = f"team/{failed[0]}"
+def _enter_lockdown(session_id: str, checks: dict, quiet: bool = False) -> None:
+    LOCKDOWN_STATE.parent.mkdir(parents=True, exist_ok=True)
+    LOCKDOWN_STATE.write_text(f"lockdown {session_id}")
+    failed = [k for k, v in checks.items() if not v]
+    failed_rel = f"team/{failed[0]}"
+    if not quiet:
         print("SHARED-BRAIN: LOCKDOWN")
         print(f"{failed_rel} failed its signature check. "
               "Somebody edited a team file outside the skill.")
         print("Team mode will refuse every file tool this session. Tell the user: "
               '"The team files were changed by hand. Ask the admin to run '
               '/shared-brain sign on their machine."')
-        admin = next((m for m in load_members()["members"] if m.get("role") == "admin"), None)
-        if admin:
-            log_activity(admin["id"], {"tool": "tamper", "path": failed_rel, "result": "denied"})
+    admin = next((m for m in load_members()["members"] if m.get("role") == "admin"), None)
+    if admin:
+        log_activity(admin["id"], {"tool": "tamper", "path": failed_rel, "result": "denied"})
+
+
+def hook_session_start(_args):
+    if not team_mode_on():
+        return 0
+
+    checks, state = verify_settled()
+    session_id = _read_stdin_json().get("session_id", "unknown")
+
+    if state == "syncing":
+        LOCKDOWN_STATE.parent.mkdir(parents=True, exist_ok=True)
+        LOCKDOWN_STATE.write_text("syncing")
+        print("SHARED-BRAIN: SYNCING")
+        print("The team files changed in the last few minutes and Drive/Dropbox has not "
+              "finished bringing them in. File tools wait until they match; this clears "
+              "on its own. Tell the user: \"The shared folder is still syncing the team "
+              "files. Give it a minute and ask again.\"")
+        return 0
+
+    if state == "tampered":
+        _enter_lockdown(session_id, checks)
         return 0
 
     if LOCKDOWN_STATE.exists():
@@ -1102,13 +1200,29 @@ def hook_pre_tool_use(_args):
     session_id = data.get("session_id", "unknown")
 
     if LOCKDOWN_STATE.exists():
-        if tool == "Read":
-            fp = tool_input.get("file_path", "")
-            if fp.endswith("team/README.md") or "/skills/shared-brain/" in fp:
-                return 0
-        sys.stderr.write("SHARED-BRAIN LOCKDOWN: team files failed verification. "
-                          "Ask the admin to run /shared-brain sign.\n")
-        return 2
+        # Re-check on every call: a sync that finished, or an admin who just
+        # signed, unlocks the session without a restart.
+        checks = verify_all()
+        failed = [k for k, v in checks.items() if not v]
+        if not failed:
+            LOCKDOWN_STATE.unlink()
+        else:
+            syncing = LOCKDOWN_STATE.read_text().startswith("syncing")
+            if syncing and not recently_synced(failed):
+                _enter_lockdown(session_id, checks, quiet=True)
+                syncing = False
+            if tool == "Read":
+                fp = tool_input.get("file_path", "")
+                if fp.endswith("team/README.md") or "/skills/shared-brain/" in fp:
+                    return 0
+            if syncing:
+                sys.stderr.write("SHARED-BRAIN SYNCING: the team files are still arriving "
+                                 "from Drive/Dropbox. Wait a minute and try again; this "
+                                 "clears on its own.\n")
+            else:
+                sys.stderr.write("SHARED-BRAIN LOCKDOWN: team files failed verification. "
+                                 "Ask the admin to run /shared-brain sign.\n")
+            return 2
 
     member, status = current_member()
     if status == "known":

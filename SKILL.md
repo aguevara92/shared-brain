@@ -70,7 +70,7 @@ All commands: `python3 "$CLAUDE_PROJECT_DIR/.claude/skills/shared-brain/scripts/
 | `areas` | anyone | Lists the business areas and the paths in each. |
 | `harden <area> [--yes]` | admin | Moves an area out of the shared folder entirely (hard tier) and, on GitHub, into `.gitignore`. Warns if git history already holds it. Dry-run without `--yes`. |
 | `soften <area> [--yes]` | admin | Undoes `harden`. |
-| `doctor` | anyone | Signature check, sync-conflict scan, transport check, unresolved invites. |
+| `doctor` | anyone | Signature check, sync-conflict scan (Dropbox "conflicted copy", Drive/iCloud numbered twins like `plan (1).md`), transport check, unresolved invites. |
 | `sign` | admin only, on the admin's machine | Re-seals the team files. Run this after any LOCKDOWN message. |
 | `verify` | anyone | Just the signature check. |
 
@@ -79,6 +79,7 @@ All commands: `python3 "$CLAUDE_PROJECT_DIR/.claude/skills/shared-brain/scripts/
 The hooks print `SHARED-BRAIN: ...` lines. Act on them, do not improvise around them:
 
 - **`UNKNOWN MACHINE`**: ask the user their name, in these exact words if nothing better fits: "This computer is new to the shared brain. What is your name?" Then run the `identify` command it gives you, and read its reply back to the user. Do this before anything else in the turn.
+- **`SYNCING`**: a team file and its seal do not match yet, but they changed in the last 5 minutes, so Drive or Dropbox is still bringing them in. Tell the user the shared folder is still syncing and to ask again in a minute. File tools stay blocked until the pair matches, then unlock on their own; no restart, no admin needed. If it still does not match after 5 minutes it becomes a `LOCKDOWN`.
 - **`LOCKDOWN`**: tell the user the team files were changed by hand and the workspace is locked until the admin signs. Do not attempt to read or fix `team/*.json` yourself. Do nothing else until the user tells you the admin has run `/shared-brain sign`.
 - **`... closed to <id> (<role>)`**: tell the user the area is closed to them and why. Do not try a different tool, a different phrasing, or Bash to get at the same file. Suggest asking the admin for `/shared-brain role`.
 - **`<n> pending machine(s)`** (admin only): mention it, offer to run `/shared-brain status` to see who.
