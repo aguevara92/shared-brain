@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """shared-brain: identity, per-area permissions and a signed audit trail for a
-Claude OS workspace shared by more than one person over Drive or Dropbox.
+Claude OS workspace shared by more than one person over GitHub, Drive or Dropbox.
 
 Single-file brain. Called by the four hooks and by the /shared-brain commands.
 Python 3 stdlib only. See ../SKILL.md and ../references/security-model.md.
@@ -68,6 +68,64 @@ def now_iso() -> str:
 
 def today() -> str:
     return datetime.now().strftime("%Y-%m-%d")
+
+
+# ---------------------------------------------------------------------------
+# transport: how the shared folder reaches the other people
+# ---------------------------------------------------------------------------
+
+TRANSPORTS = ("github", "drive", "dropbox")
+CLOUD_MARKERS = ("/Library/CloudStorage/", "/Dropbox/", "/Google Drive/",
+                 "/My Drive/", "/Mobile Documents/")
+
+
+def in_cloud_folder(path: Path) -> bool:
+    s = str(path) + "/"
+    return any(m in s for m in CLOUD_MARKERS)
+
+
+def autosync_wired() -> bool:
+    settings = ROOT / ".claude" / "settings.json"
+    try:
+        return "git-autosync" in settings.read_text()
+    except OSError:
+        return False
+
+
+def git_out(*args) -> str:
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), *args],
+                           capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def transport_problems(transport) -> list:
+    """Plain-language problems with how this folder is shared. Empty = fine."""
+    probs = []
+    has_git = (ROOT / ".git").exists()
+    if transport == "github":
+        if in_cloud_folder(ROOT):
+            probs.append("This folder sits inside Drive/Dropbox/iCloud. A git repo there "
+                         "gets corrupted. Move it to a plain folder (e.g. ~/code/) first.")
+        if not has_git:
+            probs.append("No git repository here yet. Run the GitHub setup in SKILL.md.")
+        elif not git_out("remote", "get-url", "origin"):
+            probs.append("No GitHub remote (origin). Create the private repo and push.")
+        if not autosync_wired():
+            probs.append("git-autosync is not installed, so nobody's changes reach "
+                         "GitHub on their own. Install it (SKILL.md, GitHub step 4).")
+    elif transport in ("drive", "dropbox"):
+        if has_git:
+            probs.append(f"This folder is a git repo AND synced by {transport}. "
+                         "Pick one: the sync client corrupts .git over time.")
+        if not in_cloud_folder(ROOT):
+            probs.append(f"This folder does not look like it lives in {transport}. "
+                         "Other people only get it if it is inside the synced folder.")
+    else:
+        probs.append("No transport chosen yet. Run: sb.py transport github|drive|dropbox")
+    return probs
 
 
 def run(cmd, input_bytes=None, timeout=10):
@@ -462,6 +520,7 @@ def cmd_init(args):
         }],
         "default_role": "guest",
         "pending": [],
+        "transport": args.transport,
     })
 
     for f in (AREAS, ROLES, MEMBERS):
@@ -599,10 +658,24 @@ def cmd_add(args):
     if not save_json_signed(MEMBERS, members):
         return 1
 
-    print(f"Added {name} as {role}. Send them this:")
-    print(f'"Open the shared folder, run `claude`, and when it asks your name '
-          f'answer exactly: {name}"')
+    print(f"Added {name} as {role}.")
+    print(invite_text(name, members.get("transport")))
     return 0
+
+
+def invite_text(name: str, transport) -> str:
+    ask = f"when it asks your name answer exactly: {name}"
+    if transport == "github":
+        url = git_out("remote", "get-url", "origin") or "<the GitHub repo URL>"
+        return ("First, on GitHub: Settings > Collaborators > Add people, and add "
+                "their GitHub username (they accept the email invite).\n"
+                "Then send them this:\n"
+                f'"Accept the GitHub invite. In Terminal run: '
+                f'git clone {url} ~/code/{ROOT.name} && cd ~/code/{ROOT.name} && claude '
+                f'- and {ask}"')
+    where = {"drive": "Google Drive", "dropbox": "Dropbox"}.get(transport, "Drive or Dropbox")
+    return (f"Share the folder with them in {where} first. Then send them this:\n"
+            f'"Open the shared folder, run `claude`, and {ask}"')
 
 
 def cmd_role(args):
@@ -778,10 +851,45 @@ def cmd_harden(args):
     if not save_json_signed(AREAS, doc):
         return 1
     _settings_add_dir(str(dest_root))
+    if (ROOT / ".git").exists():
+        _gitignore_add([p.rstrip("/") for p in existing])
+        pushed = [p for p in existing if git_out("log", "--all", "--format=%h", "-1", "--", p.rstrip("/"))]
+        if pushed:
+            print("WARNING: git history already holds these paths: " + ", ".join(pushed))
+            print("Anyone who cloned the repo can still read the old versions there.")
+            print("Moving them out stops new versions; it does not erase what was pushed.")
     print(f"{area} now lives in {dest_root}. It is not in the shared folder any more.")
     print("Your Claude reads it because this machine has it in additionalDirectories.")
     print("Other machines never see it.")
     print(f"Undo: /shared-brain soften {area}")
+    return 0
+
+
+def _gitignore_add(paths) -> None:
+    gi = ROOT / ".gitignore"
+    lines = gi.read_text().splitlines() if gi.exists() else []
+    added = [f"/{p}" for p in paths if f"/{p}" not in lines]
+    if added:
+        lines += ["# shared-brain: hardened areas, kept off GitHub"] + added
+        gi.write_text("\n".join(lines) + "\n")
+
+
+def cmd_transport(args):
+    members = load_members()
+    if args.backend is None:
+        t = members.get("transport")
+        print(f"Transport: {t or '(not chosen)'}")
+        for prob in transport_problems(t):
+            print(f"  - {prob}")
+        return 0
+    if not _require_admin("transport"):
+        return 1
+    members["transport"] = args.backend
+    if not save_json_signed(MEMBERS, members):
+        return 1
+    print(f"Transport set to {args.backend}.")
+    for prob in transport_problems(args.backend):
+        print(f"  - {prob}")
     return 0
 
 
@@ -837,6 +945,13 @@ def cmd_doctor(args):
     bindings = load_bindings()
     if bindings.get("pending"):
         print(f"\nUnclaimed machines: {len(bindings['pending'])}")
+
+    transport = members.get("transport")
+    probs = transport_problems(transport)
+    print(f"\nTransport: {transport or '(not chosen)'}"
+          + ("" if probs else " - OK"))
+    for prob in probs:
+        print(f"  - {prob}")
 
     print(f"\nAdmin key on this machine: {'yes' if is_admin_machine() else 'no'}")
     return 0
@@ -941,6 +1056,10 @@ def hook_session_start(_args):
             n_pending = len(bindings.get("pending", []))
             if n_pending:
                 print(f"SHARED-BRAIN: {n_pending} pending machine(s), run /shared-brain status")
+            transport = load_members().get("transport")
+            probs = transport_problems(transport)
+            if probs:
+                print(f"SHARED-BRAIN: TRANSPORT ({transport or 'not chosen'}): {probs[0]}")
     elif status == "empty":
         print("SHARED-BRAIN: run /shared-brain init first")
     elif status in ("unknown", "visitor"):
@@ -1170,7 +1289,10 @@ def build_parser():
     p = argparse.ArgumentParser(prog="sb.py")
     sub = p.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("init"); s.add_argument("--name", required=True); s.set_defaults(func=cmd_init)
+    s = sub.add_parser("init"); s.add_argument("--name", required=True)
+    s.add_argument("--transport", choices=TRANSPORTS, default=None); s.set_defaults(func=cmd_init)
+    s = sub.add_parser("transport"); s.add_argument("backend", nargs="?", choices=TRANSPORTS)
+    s.set_defaults(func=cmd_transport)
     s = sub.add_parser("identify"); s.add_argument("--name", required=True); s.set_defaults(func=cmd_identify)
     s = sub.add_parser("status"); s.set_defaults(func=cmd_status)
     s = sub.add_parser("add"); s.add_argument("name"); s.add_argument("--role"); s.set_defaults(func=cmd_add)

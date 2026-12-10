@@ -347,5 +347,54 @@ class TestStopHook(unittest.TestCase):
         self.assertEqual(self.sb.hook_stop(None), 0)
 
 
+class TestTransport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fresh_project(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_not_chosen(self):
+        probs = sb.transport_problems(None)
+        self.assertTrue(any("No transport" in p for p in probs))
+
+    def test_github_without_repo_or_autosync(self):
+        probs = " ".join(sb.transport_problems("github"))
+        self.assertIn("No git repository", probs)
+        self.assertIn("git-autosync", probs)
+
+    def test_github_ready(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(self.tmp)], check=True)
+        subprocess.run(["git", "-C", str(self.tmp), "remote", "add", "origin",
+                        "https://github.com/x/y.git"], check=True)
+        (self.tmp / ".claude").mkdir(exist_ok=True)
+        (self.tmp / ".claude" / "settings.json").write_text(
+            '{"hooks": {"Stop": [{"hooks": [{"command": "bash .claude/skills/git-autosync/scripts/git-autosync.sh turn"}]}]}}')
+        self.assertEqual(sb.transport_problems("github"), [])
+
+    def test_drive_with_git_is_flagged(self):
+        (self.tmp / ".git").mkdir()
+        probs = " ".join(sb.transport_problems("drive"))
+        self.assertIn("corrupts .git", probs)
+
+    def test_cloud_folder_detection(self):
+        self.assertTrue(sb.in_cloud_folder(Path("/Users/a/Library/CloudStorage/GoogleDrive-x/My Drive/ws")))
+        self.assertTrue(sb.in_cloud_folder(Path("/Users/a/Dropbox/ws")))
+        self.assertFalse(sb.in_cloud_folder(Path("/Users/a/code/ws")))
+
+    def test_invite_text_per_transport(self):
+        self.assertIn("git clone", sb.invite_text("Ana", "github"))
+        self.assertIn("Dropbox", sb.invite_text("Ana", "dropbox"))
+        self.assertIn("answer exactly: Ana", sb.invite_text("Ana", "drive"))
+
+    def test_gitignore_add_is_idempotent(self):
+        sb._gitignore_add(["context/finances.md"])
+        sb._gitignore_add(["context/finances.md"])
+        text = (self.tmp / ".gitignore").read_text()
+        self.assertEqual(text.count("/context/finances.md"), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

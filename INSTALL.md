@@ -47,12 +47,12 @@ In the target project's `.claude/settings.json`, add these commands to the match
 
 If the project already has hooks registered for these events (journal hooks, onboarding checks), add the shared-brain command as one more entry in the same `hooks` array - do not replace what is already there.
 
-## 3. Turn it on
+## 3. Choose how the folder travels, then turn it on
 
-Open Claude in the project and run:
+Open Claude in the project and run `/shared-brain`. It asks first whether the others get the folder through **GitHub** (recommended), **Google Drive** or **Dropbox**, then walks the matching setup in `SKILL.md`. On GitHub that includes installing [git-autosync](https://github.com/aguevara92/git-autosync), so everyone's changes reach the repo on their own. It ends with:
 
 ```
-/shared-brain init --name "Your Full Name"
+/shared-brain init --name "Your Full Name" --transport github
 ```
 
 This creates `team/` in the project, a private key in `~/.shared-brain/` on this machine, and makes you the admin.
@@ -67,4 +67,4 @@ This creates `team/` in the project, a private key in `~/.shared-brain/` on this
 /shared-brain add "Their Name" --role guest
 ```
 
-Send them the folder (Drive, Dropbox, or a private GitHub repo - see `references/security-model.md` for why git-in-a-sync-folder is a bad idea) and the one sentence the command prints. When they open Claude in that folder for the first time, it will ask their name and bind their machine automatically.
+The command prints what to do for your transport: on GitHub, add them as a collaborator and send the `git clone` line it gives you; on Drive or Dropbox, share the folder and send the one sentence. Never put a git repo inside a Drive or Dropbox folder (`references/security-model.md` says why); `/shared-brain doctor` flags it. When they open Claude in that folder for the first time, it will ask their name and bind their machine automatically.

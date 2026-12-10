@@ -10,9 +10,9 @@
 
 ## What it does not do
 
-**It does not hide files from a person who has the folder.** If your workspace is synced through Google Drive or Dropbox, everyone who has that folder has every file, on their own disk, whether or not Claude will open it for them. shared-brain stops *Claude* from reading a closed area. It cannot stop someone from opening the file directly in Finder, a text editor, or Terminal.
+**It does not hide files from a person who has the folder.** Whether your workspace travels through GitHub, Google Drive or Dropbox, everyone who has that folder has every file, on their own disk, whether or not Claude will open it for them. shared-brain stops *Claude* from reading a closed area. It cannot stop someone from opening the file directly in Finder, a text editor, or Terminal.
 
-If a business area truly must not reach someone's disk, use `/shared-brain harden <area>`. That moves the area's files out of the shared folder entirely, into a private folder only the admin's Mac has. The other person's copy of the workspace never receives those files at all - not "blocked", just never sent.
+If a business area truly must not reach someone's disk, use `/shared-brain harden <area>`. That moves the area's files out of the shared folder entirely, into a private folder only the admin's Mac has. The other person's copy of the workspace never receives those files at all - not "blocked", just never sent. On GitHub, `harden` also adds the paths to `.gitignore`. One limit: git keeps every version it ever pushed. Harden a sensitive area **before the first push**; hardening later stops new versions from leaving, but anyone who already cloned can still read the old ones in the history, and `harden` warns you when that is the case.
 
 **It identifies by machine, not by password.** There is no login. Whoever is sitting at a computer that has already been recognized is treated as that computer's person. If you leave your Mac unlocked, anyone using it is, as far as shared-brain is concerned, you.
 
@@ -29,6 +29,7 @@ One file is deliberately left outside the seal: `team/bindings.json`. It exists 
 ## Keeping things in sync without breaking
 
 - Every person's activity is written to their own file, one per day. Two people never write to the same file, so Drive and Dropbox never produce a "conflicted copy".
+- **Pick one way to share, and GitHub is the one we recommend.** A private GitHub repo plus [git-autosync](https://github.com/aguevara92/git-autosync) gives every change a history, merges two people's edits cleanly, and pushes on its own every ~10 minutes, so nobody has to remember to. Drive and Dropbox need no setup, but two people saving the same file at once leaves a "conflicted copy" and nothing records what changed. The setup asks which one you want and `doctor` checks it.
 - Never put a real git repository inside a Drive or Dropbox synced folder. The `.git` internals get corrupted by simultaneous sync writes, and it is a matter of when, not if. If you want real version history and clean merges instead of "conflicted copy" files, host the workspace on a private GitHub repository (free, unlimited collaborators) instead of Drive or Dropbox.
 - `/shared-brain doctor` finds sync-conflict files, invited-but-not-arrived members, and unclaimed machines, so problems surface instead of sitting quietly.
 
